@@ -1,30 +1,73 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using WeatherAPI.DTOs;
+
 
 [ApiController]
 [Route("api/[controller]")]
 public class ProductsController : ControllerBase
 {
     private readonly AppDbContext _context;
-    public ProductsController(AppDbContext context) => _context = context;
+    private readonly IMemoryCache _cache;
+    private const string AllProductsCacheKey = "products_all";
+
+    public ProductsController(AppDbContext context, IMemoryCache cache)
+    {
+        _context = context;
+        _cache = cache;
+    }
 
     [HttpGet]
-    public async Task<IActionResult> GetAll()
+    public async Task<IActionResult> GetAll([FromQuery] ProductFilterDto filter)
     {
-        var products = await _context.Products
+        bool hasFilter = !string.IsNullOrWhiteSpace(filter.Name)
+                      || !string.IsNullOrWhiteSpace(filter.SKU)
+                      || filter.MinPrice.HasValue
+                      || filter.MaxPrice.HasValue
+                      || filter.CategoryId.HasValue;
+
+        if (!hasFilter && _cache.TryGetValue(AllProductsCacheKey, out List<ProductDto>? cached))
+            return Ok(cached);
+
+        var query = _context.Products.AsQueryable();
+        await Task.Delay(4000); 
+
+        if (!string.IsNullOrWhiteSpace(filter.Name))
+            query = query.Where(p => p.Name.ToLower().Contains(filter.Name.ToLower()));
+
+        if (!string.IsNullOrWhiteSpace(filter.SKU))
+            query = query.Where(p => p.SKU.ToLower() == filter.SKU.ToLower());
+
+        if (filter.MinPrice.HasValue)
+            query = query.Where(p => p.Price >= filter.MinPrice.Value);
+
+        if (filter.MaxPrice.HasValue)
+            query = query.Where(p => p.Price <= filter.MaxPrice.Value);
+
+        if (filter.CategoryId.HasValue)
+            query = query.Where(p => p.CategoryId == filter.CategoryId.Value);
+
+        var results = await query
             .Select(p => new ProductDto
             {
-                Id = p.Id,
-                Name = p.Name,
-                SKU = p.SKU,
-                Price = p.Price,
-                StockQty = p.StockQty,
+                Id         = p.Id,
+                Name       = p.Name,
+                SKU        = p.SKU,
+                Price      = p.Price,
+                // Stock      = p.Stock,
                 CategoryId = p.CategoryId,
-                SupplierId = p.SupplierId
+                SupplierId = p.SupplierId,
+                // ImageUrl   = p.ImageUrl
             })
             .ToListAsync();
-        return Ok(products);
+
+        // Only cache when there are no filters.
+        if (!hasFilter)
+            _cache.Set(AllProductsCacheKey, results, TimeSpan.FromMinutes(5));
+
+        return Ok(results);
+
     }
 
     [HttpGet("{id:int}")]
